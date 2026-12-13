@@ -169,6 +169,7 @@ def test_investment_by_year_from_cashflows() -> None:
             CashFlow(date=date(2022, 9, 1), amount=-500),
             CashFlow(date=date(2024, 1, 1), amount=-3000),
             CashFlow(date=date(2024, 6, 1), amount=200),  # inflows are ignored
+            CashFlow(date=date(2027, 1, 1), amount=-9999),  # future-dated: ignored
         ],
     )
     df = analytics.investment_by_year(p, as_of=date(2025, 5, 1))

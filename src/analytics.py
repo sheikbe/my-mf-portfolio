@@ -240,7 +240,7 @@ def _sip_invested_by_year(holdings: Iterable[Holding], end: date) -> dict[int, f
 def investment_by_year(portfolio: Portfolio, as_of: date | datetime | None = None) -> pd.DataFrame:
     """Invested amount per calendar year with a running total (``Year``, ``Invested``, ``Cumulative``).
 
-    Uses dated cashflows (negative amounts) when available. Otherwise approximates from each
+    Uses dated cashflows (negative amounts, dated on or before *as_of*) when available. Otherwise approximates from each
     SIP's start date and amount, and sets ``df.attrs["approximate"] = True``. Years run from the
     first investment through *as_of* (default: the portfolio's ``as_of``), zero-filled. Returns an
     empty frame when there is no dated data at all.
@@ -251,7 +251,7 @@ def investment_by_year(portfolio: Portfolio, as_of: date | datetime | None = Non
 
     totals: dict[int, float] = defaultdict(float)
     for cf in portfolio.cashflows:
-        if cf.amount < 0:
+        if cf.amount < 0 and cf.date <= end:
             totals[cf.date.year] += -cf.amount
     approximate = False
     if not totals:
