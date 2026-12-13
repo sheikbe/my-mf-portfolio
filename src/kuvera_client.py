@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import urllib.parse
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -54,6 +55,122 @@ class TokenRedactionFilter(logging.Filter):
 # ---------------------------------------------------------------------------
 
 _JWT_RE = re.compile(r"^[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+$")
+
+# Undocumented endpoints that may return dated order history, tried in order.
+TRANSACTION_ENDPOINTS: tuple[str, ...] = (
+    "/api/v3/portfolio/transactions.json",
+    "/api/v3/user/transactions.json",
+)
+_TXN_DATE_KEYS = (
+    "date",
+    "transaction_date",
+    "trade_date",
+    "order_date",
+    "bse_placed_order_date",
+    "allotment_date",
+    "nav_date",
+    "created_at",
+)
+_TXN_AMOUNT_KEYS = ("amount", "allotted_amount", "allottedAmount", "order_amount", "value")
+_TXN_CODE_KEYS = ("fund_code", "scheme_code", "code", "isin")
+_TXN_TYPE_KEYS = ("type", "transaction_type", "order_type", "trans_type", "txn_type", "side")
+_TXN_LIST_KEYS = ("data", "transactions", "orders", "results", "items")
+_PURCHASE_TYPES = {
+    "buy",
+    "purchase",
+    "additional purchase",
+    "lumpsum",
+    "lump sum",
+    "sip",
+    "switch in",
+    "stp in",
+    "p",
+}
+_REDEMPTION_TYPES = {"sell", "redeem", "redemption", "switch out", "stp out", "swp", "r"}
+_FAILED_STATUSES = {"failed", "cancelled", "canceled", "rejected", "reversed"}
+_TXN_DATE_FORMATS = ("%d-%m-%Y", "%d/%m/%Y", "%d %b %Y", "%Y/%m/%d")
+
+
+def _parse_txn_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        pass
+    for fmt in _TXN_DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _txn_type(raw: Any, amount: float) -> str | None:
+    if raw is None:
+        return "redemption" if amount < 0 else "purchase"
+    text = str(raw).strip().lower().replace("_", " ").replace("-", " ")
+    if text in _PURCHASE_TYPES:
+        return "purchase"
+    if text in _REDEMPTION_TYPES:
+        return "redemption"
+    return None
+
+
+def _iter_txn_records(data: Any, fund_code: str | None = None):
+    """Yield ``(record, fund_code)`` from a list, a wrapped list, or a ``{code: [...]}`` map."""
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                yield item, fund_code
+    elif isinstance(data, dict):
+        for key in _TXN_LIST_KEYS:
+            if key in data:
+                yield from _iter_txn_records(data[key], fund_code)
+                return
+        for key, value in data.items():
+            if isinstance(value, list):
+                yield from _iter_txn_records(value, str(key))
+
+
+def _first(record: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    return next((record[k] for k in keys if record.get(k) not in (None, "")), None)
+
+
+def parse_transactions(data: Any) -> list[dict[str, Any]]:
+    """Normalize whatever Kuvera returns into ``{date, amount, fund_code, type}`` dicts.
+
+    ``date`` is ISO ``YYYY-MM-DD``, ``amount`` is positive, ``type`` is ``purchase`` or
+    ``redemption``. Entries without a parseable date/amount, failed orders, and other
+    transaction types (dividends, etc.) are dropped.
+    """
+    out: list[dict[str, Any]] = []
+    for record, parent_code in _iter_txn_records(data):
+        status = str(record.get("status") or record.get("order_status") or "").strip().lower()
+        if status in _FAILED_STATUSES:
+            continue
+        when = _parse_txn_date(_first(record, _TXN_DATE_KEYS))
+        try:
+            amount = float(_first(record, _TXN_AMOUNT_KEYS))
+        except (TypeError, ValueError):
+            continue
+        if when is None or not amount:
+            continue
+        kind = _txn_type(_first(record, _TXN_TYPE_KEYS), amount)
+        if kind is None:
+            continue
+        code = _first(record, _TXN_CODE_KEYS) or parent_code
+        out.append(
+            {
+                "date": when.isoformat(),
+                "amount": abs(amount),
+                "fund_code": str(code) if code is not None else None,
+                "type": kind,
+            }
+        )
+    out.sort(key=lambda t: t["date"])
+    return out
 
 
 class _KuveraRequestError(Exception):
@@ -357,6 +474,28 @@ class KuveraClient:
                         holding["sips"] = sips
                 holdings.append(holding)
         return holdings
+
+    async def get_transactions(self, token: str) -> list[dict[str, Any]]:
+        """Best-effort dated order history from undocumented endpoints; ``[]`` if unavailable."""
+        for path in TRANSACTION_ENDPOINTS:
+            try:
+                response = await self._request(
+                    "GET",
+                    path,
+                    token=token,
+                    label="get_transactions",
+                    params={"v": "1.238.2"},
+                )
+                transactions = parse_transactions(response.json())
+            except _KuveraRequestError:
+                continue
+            except ValueError:
+                logger.warning("Kuvera transactions response was not JSON: {}", path)
+                continue
+            if transactions:
+                return transactions
+        logger.warning("Kuvera transaction history unavailable; no dated cashflows loaded")
+        return []
 
     async def get_equity_distribution(
         self, fund_code: str, current_value: float, token: str

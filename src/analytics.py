@@ -205,6 +205,103 @@ def compute_xirr(
 
 
 # ---------------------------------------------------------------------------
+# Investment history and projections
+# ---------------------------------------------------------------------------
+
+INVESTMENT_BY_YEAR_COLUMNS = ["Year", "Invested", "Cumulative"]
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+def _sip_invested_by_year(holdings: Iterable[Holding], end: date) -> dict[int, float]:
+    """Approximate SIP outflows per calendar year from each SIP's start date until *end*."""
+    totals: dict[int, float] = defaultdict(float)
+    for h in holdings:
+        for sip in h.sips or []:
+            start = _parse_date(sip.start_date)
+            if start is None or not sip.amount or start > end:
+                continue
+            factor = SIP_MONTHLY_FACTOR.get((sip.frequency or "monthly").strip().lower(), 1.0)
+            for year in range(start.year, end.year + 1):
+                first_month = start.month if year == start.year else 1
+                last_month = end.month if year == end.year else 12
+                months = last_month - first_month + 1
+                totals[year] += sip.amount * factor * months
+    return totals
+
+
+def investment_by_year(portfolio: Portfolio, as_of: date | datetime | None = None) -> pd.DataFrame:
+    """Invested amount per calendar year with a running total (``Year``, ``Invested``, ``Cumulative``).
+
+    Uses dated cashflows (negative amounts) when available. Otherwise approximates from each
+    SIP's start date and amount, and sets ``df.attrs["approximate"] = True``. Years run from the
+    first investment through *as_of* (default: the portfolio's ``as_of``), zero-filled. Returns an
+    empty frame when there is no dated data at all.
+    """
+    end = as_of or portfolio.as_of
+    if isinstance(end, datetime):
+        end = end.date()
+
+    totals: dict[int, float] = defaultdict(float)
+    for cf in portfolio.cashflows:
+        if cf.amount < 0:
+            totals[cf.date.year] += -cf.amount
+    approximate = False
+    if not totals:
+        totals = _sip_invested_by_year(portfolio.holdings, end)
+        approximate = bool(totals)
+
+    if not totals:
+        df = pd.DataFrame(columns=INVESTMENT_BY_YEAR_COLUMNS)
+    else:
+        years = range(min(totals), max(max(totals), end.year) + 1)
+        invested = [round(totals.get(y, 0.0), 2) for y in years]
+        df = pd.DataFrame({"Year": list(years), "Invested": invested})
+        df["Cumulative"] = df["Invested"].cumsum().round(2)
+    df.attrs["approximate"] = approximate
+    return df
+
+
+def project_growth(
+    current_value: float,
+    monthly_sip: float,
+    years: int,
+    annual_return_pct: float,
+    annual_step_up_pct: float,
+    current_invested: float | None = None,
+) -> pd.DataFrame:
+    """Year-by-year projection with monthly SIPs stepped up annually.
+
+    Each month the corpus grows at the monthly rate equivalent to *annual_return_pct* (so a lump
+    sum compounds exactly at the annual rate) and then that year's SIP is added. The SIP for year
+    ``n`` (1-based) is ``monthly_sip * (1 + step_up) ** (n - 1)``. ``Invested`` starts at
+    *current_invested* (default: *current_value*) and adds every contribution.
+
+    Columns: ``Year`` (0 = today), ``Monthly SIP``, ``Invested``, ``Projected value``.
+    """
+    monthly_rate = (1 + annual_return_pct / 100) ** (1 / 12) - 1
+    value = float(current_value)
+    invested = float(current_value if current_invested is None else current_invested)
+    rows = [{"Year": 0, "Monthly SIP": 0.0, "Invested": invested, "Projected value": value}]
+    for year in range(1, years + 1):
+        sip = monthly_sip * (1 + annual_step_up_pct / 100) ** (year - 1)
+        for _ in range(12):
+            value = value * (1 + monthly_rate) + sip
+        invested += sip * 12
+        rows.append(
+            {"Year": year, "Monthly SIP": sip, "Invested": invested, "Projected value": value}
+        )
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
 # Tabular views for the UI
 # ---------------------------------------------------------------------------
 

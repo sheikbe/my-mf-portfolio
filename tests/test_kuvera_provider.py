@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -86,6 +87,11 @@ RAW_PERFORMANCE = [
     },
     {"portfolio_id": 202, "current_value": 1000.0, "invested": 900.0, "current_xirr": 9.0},
 ]
+RAW_TRANSACTIONS = [
+    {"date": "2023-06-15", "amount": 10000.0, "fund_code": "INF179K01VY8", "type": "purchase"},
+    {"date": "2024-02-05", "amount": 5000.0, "fund_code": "INF879O01027", "type": "purchase"},
+    {"date": "2025-01-10", "amount": 2000.0, "fund_code": "INF179K01VY8", "type": "redemption"},
+]
 
 
 def fake_client(**overrides) -> MagicMock:
@@ -95,6 +101,7 @@ def fake_client(**overrides) -> MagicMock:
     client.get_portfolios = AsyncMock(return_value=copy.deepcopy(RAW_PORTFOLIOS))
     client.get_portfolio_performance = AsyncMock(return_value=copy.deepcopy(RAW_PERFORMANCE))
     client.switch_portfolio = AsyncMock(return_value={"success": True, "data": {}})
+    client.get_transactions = AsyncMock(return_value=copy.deepcopy(RAW_TRANSACTIONS))
     client.get_equity_distribution = AsyncMock(
         return_value=[
             {"company_name": "HDFC Bank", "percentage_to_aum": 8.0, "proportionate_amount": 800.0}
@@ -155,8 +162,30 @@ def test_maps_holdings_and_performance(token: str, settings: Settings) -> None:
     assert portfolio.performance.portfolio_id == 101
     assert portfolio.xirr == 15.2
     client.switch_portfolio.assert_not_awaited()
-    for method in (client.get_holdings, client.get_portfolios, client.get_portfolio_performance):
+    for method in (
+        client.get_holdings,
+        client.get_portfolios,
+        client.get_portfolio_performance,
+        client.get_transactions,
+    ):
         method.assert_awaited_once_with(token)
+
+
+def test_transactions_become_purchase_cashflows(token: str, settings: Settings) -> None:
+    provider, _ = make_provider(token, settings, fake_client())
+    portfolio = provider.get_portfolio()
+    assert [(cf.date, cf.amount) for cf in portfolio.cashflows] == [
+        (date(2023, 6, 15), -10000.0),
+        (date(2024, 2, 5), -5000.0),
+    ]
+    assert portfolio.xirr == 15.2  # Kuvera's XIRR still wins
+
+
+def test_transactions_unavailable_leaves_cashflows_empty(token: str, settings: Settings) -> None:
+    provider, _ = make_provider(token, settings, fake_client(get_transactions=[]))
+    portfolio = provider.get_portfolio()
+    assert portfolio.cashflows == []
+    assert len(portfolio.holdings) == 3
 
 
 def test_multi_folio_merge(token: str, settings: Settings) -> None:
@@ -232,6 +261,8 @@ def test_end_to_end_with_real_client_and_mock_transport(token: str, settings: Se
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/mf/api/v5/fund_schemes/"):
             return httpx.Response(200, json=FUND_SCHEMES_RESPONSE)
+        if request.url.path not in routes:
+            return httpx.Response(404)
         return httpx.Response(200, json=routes[request.url.path])
 
     def factory(http: httpx.AsyncClient) -> KuveraClient:
@@ -245,6 +276,36 @@ def test_end_to_end_with_real_client_and_mock_transport(token: str, settings: Se
     assert portfolio.holdings[0].fund_details.expense_ratio == pytest.approx(0.63)
     assert portfolio.xirr == 15.2
     assert len(portfolio.merged_holdings()) == 2
+    assert portfolio.cashflows == []  # transaction endpoints 404 -> graceful fallback
+
+
+def test_end_to_end_transactions_endpoint(token: str, settings: Settings) -> None:
+    from tests.conftest import HOLDINGS_RESPONSE, TRANSACTIONS_RESPONSE
+
+    routes = {
+        "/api/v3/user/info.json": ACCOUNT_RESPONSE,
+        "/api/v3/portfolio/holdings.json": HOLDINGS_RESPONSE,
+        "/api/v3/user/transactions.json": TRANSACTIONS_RESPONSE,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/mf/api/v5/fund_schemes/"):
+            return httpx.Response(200, json=FUND_SCHEMES_RESPONSE)
+        if request.url.path not in routes:
+            return httpx.Response(404)
+        return httpx.Response(200, json=routes[request.url.path])
+
+    def factory(http: httpx.AsyncClient) -> KuveraClient:
+        mocked = httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(handler))
+        return KuveraClient(mocked)
+
+    portfolio = KuveraPortfolioProvider(
+        token, settings=settings, client_factory=factory
+    ).get_portfolio()
+    assert [(cf.date, cf.amount) for cf in portfolio.cashflows] == [
+        (date(2023, 6, 15), -10000.5),
+        (date(2024, 2, 5), -5000.0),
+    ]
 
 
 def test_run_sync_inside_running_loop() -> None:

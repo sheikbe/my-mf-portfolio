@@ -12,7 +12,7 @@ import httpx
 import pytest
 from loguru import logger
 
-from src.kuvera_client import KuveraClient, TokenRedactionFilter
+from src.kuvera_client import KuveraClient, TokenRedactionFilter, parse_transactions
 from src.logging_setup import loguru_redaction_filter
 from tests.conftest import (
     ACCOUNT_RESPONSE,
@@ -22,6 +22,7 @@ from tests.conftest import (
     HOLDINGS_RESPONSE,
     PERFORMANCE_RESPONSE,
     PORTFOLIOS_RESPONSE,
+    TRANSACTIONS_RESPONSE,
     make_jwt,
 )
 
@@ -194,6 +195,71 @@ def test_get_holdings_fund_details_failure_gives_zero_value(token: str) -> None:
     assert len(holdings) == 3
     assert all(h["current_value"] == 0.0 for h in holdings)
     assert all(h["fund_details"] == {} for h in holdings)
+
+
+EXPECTED_TRANSACTIONS = [
+    {"date": "2023-06-15", "amount": 10000.5, "fund_code": "INF179K01VY8", "type": "purchase"},
+    {"date": "2024-02-05", "amount": 5000.0, "fund_code": "INF879O01027", "type": "purchase"},
+    {"date": "2025-01-10", "amount": 2000.0, "fund_code": "INF179K01VY8", "type": "redemption"},
+]
+
+
+def test_get_transactions_first_endpoint(token: str) -> None:
+    txns, requests = run(
+        lambda c: c.get_transactions(token),
+        {"/api/v3/portfolio/transactions.json": httpx.Response(200, json=TRANSACTIONS_RESPONSE)},
+    )
+    assert [r.url.path for r in requests] == ["/api/v3/portfolio/transactions.json"]
+    assert requests[0].url.params["v"] == "1.238.2"
+    assert txns == EXPECTED_TRANSACTIONS
+
+
+def test_get_transactions_falls_back_to_next_endpoint(token: str) -> None:
+    txns, requests = run(
+        lambda c: c.get_transactions(token),
+        {"/api/v3/user/transactions.json": httpx.Response(200, json=TRANSACTIONS_RESPONSE)},
+    )
+    assert [r.url.path for r in requests] == [
+        "/api/v3/portfolio/transactions.json",
+        "/api/v3/user/transactions.json",
+    ]
+    assert txns == EXPECTED_TRANSACTIONS
+
+
+def test_get_transactions_unavailable_returns_empty(token: str) -> None:
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        txns, requests = run(
+            lambda c: c.get_transactions(token),
+            {"/api/v3/user/transactions.json": httpx.Response(200, content=b"<html>")},
+        )
+    finally:
+        logger.remove(sink)
+    assert txns == []
+    assert len(requests) == 2  # portfolio endpoint 404s, user endpoint returns non-JSON
+    assert any("transaction history unavailable" in m for m in messages)
+    assert not any(token in m for m in messages)
+
+
+def test_get_transactions_unusable_payload_returns_empty(token: str) -> None:
+    txns, _ = run(
+        lambda c: c.get_transactions(token),
+        {
+            "/api/v3/portfolio/transactions.json": httpx.Response(200, json={"status": "ok"}),
+            "/api/v3/user/transactions.json": httpx.Response(200, json=[{"foo": "bar"}]),
+        },
+    )
+    assert txns == []
+
+
+def test_parse_transactions_fund_code_map() -> None:
+    data = {"INF1": [{"date": "2024-01-02T10:00:00Z", "amount": -300}]}
+    assert parse_transactions(data) == [
+        {"date": "2024-01-02", "amount": 300.0, "fund_code": "INF1", "type": "redemption"}
+    ]
+    assert parse_transactions(None) == []
+    assert parse_transactions("oops") == []
 
 
 def test_get_equity_distribution(token: str) -> None:
