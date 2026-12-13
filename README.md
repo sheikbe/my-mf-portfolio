@@ -115,12 +115,22 @@ the Performance tab), not recomputed locally.
 ## What you get
 
 - **Overview**: current value, invested, gain, XIRR, one-day change, allocation by category,
-  AMC and direct vs regular plans, and a SIP summary.
+  AMC and direct vs regular plans, and a SIP summary with a table of active SIPs (amount,
+  frequency, monthly equivalent, start date).
+  - *Investment by fund*: invested vs current value per fund (bar chart) and a table with gain,
+    return %, allocation % and SIP amount.
+  - *Investment by year*: amount invested each calendar year (bars) plus a cumulative line, with
+    a year-range selector (defaults to the last 3 years). Uses dated cashflows: CSV
+    `investment_date` rows, or Kuvera order history when the (undocumented) transactions
+    endpoint responds. Without dated data it approximates from active SIPs' start dates and
+    amounts, and labels the chart as an approximation.
 - **Holdings**: sortable table with folios of the same fund merged into one row. Toggle
   *Show per-folio detail* to see each folio. Downloadable as CSV.
 - **Performance**: Kuvera XIRR and gains, per-fund absolute returns, each scheme's published
   trailing returns (`fund_details.returns`), and on-demand equity look-through (top stocks in a
-  fund and your proportionate ₹ exposure).
+  fund and your proportionate ₹ exposure). *Projected growth* shows a 7-year projection of
+  portfolio value vs cumulative invested, starting from today's value and monthly SIP, with
+  inputs for expected annual return (default 12%) and yearly SIP step-up (default 8%).
 - **Ask**: chat backed by OpenAI tool calling. The tools `get_portfolio_summary`,
   `get_holding_details`, `get_allocation`, and `get_fund_performance` return structured data from
   the loaded portfolio, so answers about your holdings come from real data. The model may add

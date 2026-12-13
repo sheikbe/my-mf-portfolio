@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 from loguru import logger
 
@@ -18,6 +19,7 @@ from src.providers import CSVPortfolioProvider, KuveraPortfolioProvider, Provide
 
 SAMPLE_CSV = Path(__file__).parent / "samples" / "sample_holdings.csv"
 TOKEN_JS = "localStorage.getItem('vue-authenticate.vueauth_token')"
+PROJECTION_YEARS = 7
 SESSION_KEYS = ("kuvera_token", "portfolio", "portfolios", "selected_portfolio_id", "chat_history")
 
 st.set_page_config(page_title="Kuvera Portfolio Analytics", page_icon="📈", layout="wide")
@@ -165,6 +167,7 @@ st.caption(
 )
 
 holdings = portfolio.holdings
+sips = analytics.sip_summary(holdings)
 overview, holdings_tab, performance_tab, ask_tab = st.tabs(
     ["Overview", "Holdings", "Performance", "Ask"]
 )
@@ -211,11 +214,128 @@ with overview:
             .update_layout(yaxis={"categoryorder": "total ascending", "title": None}),
             use_container_width=True,
         )
-        sips = analytics.sip_summary(holdings)
         s1, s2, s3 = st.columns(3)
         s1.metric("Active SIPs", sips.active_sip_count)
         s2.metric("Funds with SIP", sips.funds_with_sip)
         s3.metric("Monthly SIP (approx.)", inr(sips.monthly_sip_amount))
+        if sips.sips:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Fund": line.scheme_name,
+                            "Amount": line.amount,
+                            "Frequency": line.frequency or "-",
+                            "Monthly equivalent": round(line.monthly_equivalent, 2),
+                            "Start date": line.start_date or "-",
+                        }
+                        for line in sips.sips
+                    ]
+                ),
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Amount": st.column_config.NumberColumn(format="₹%.0f"),
+                    "Monthly equivalent": st.column_config.NumberColumn(format="₹%.0f"),
+                },
+            )
+
+        st.subheader("Investment by fund")
+        sip_by_code: dict[str, float] = {}
+        for line in sips.sips:
+            sip_by_code[line.code] = sip_by_code.get(line.code, 0.0) + line.amount
+        fund_rows = analytics.fund_returns(holdings)
+        total_value = sum(r.current_value for r in fund_rows)
+        name_counts = pd.Series([r.scheme_name for r in fund_rows]).value_counts()
+        fund_df = pd.DataFrame(
+            [
+                {
+                    "Fund": r.scheme_name
+                    if name_counts[r.scheme_name] == 1
+                    else f"{r.scheme_name} ({r.code})",
+                    "Invested": round(r.invested_value, 2),
+                    "Current": round(r.current_value, 2),
+                    "Gain": round(r.gain, 2),
+                    "Return %": None
+                    if r.absolute_return_pct is None
+                    else round(r.absolute_return_pct, 2),
+                    "Allocation %": round(r.current_value / total_value * 100, 2)
+                    if total_value
+                    else 0.0,
+                    "SIP amount": sip_by_code.get(r.code),
+                }
+                for r in fund_rows
+            ]
+        )
+        st.plotly_chart(
+            px.bar(
+                fund_df.melt(
+                    id_vars="Fund",
+                    value_vars=["Invested", "Current"],
+                    var_name="Measure",
+                    value_name="Amount",
+                ),
+                x="Amount",
+                y="Fund",
+                color="Measure",
+                barmode="group",
+                orientation="h",
+                title="Invested vs current value",
+            ).update_layout(yaxis={"categoryorder": "total ascending", "title": None}),
+            use_container_width=True,
+        )
+        st.dataframe(
+            fund_df,
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Invested": st.column_config.NumberColumn(format="₹%.0f"),
+                "Current": st.column_config.NumberColumn(format="₹%.0f"),
+                "Gain": st.column_config.NumberColumn(format="₹%.0f"),
+                "Return %": st.column_config.NumberColumn(format="%.2f%%"),
+                "Allocation %": st.column_config.NumberColumn(format="%.1f%%"),
+                "SIP amount": st.column_config.NumberColumn(format="₹%.0f"),
+            },
+        )
+
+    st.subheader("Investment by year")
+    by_year = analytics.investment_by_year(portfolio)
+    if by_year.empty:
+        st.info(
+            "No dated investments available. Kuvera's order history couldn't be loaded and no "
+            "SIP start dates were found; for CSVs, add an `investment_date` column."
+        )
+    else:
+        years = by_year["Year"].tolist()
+        if len(years) > 1:
+            start_year, end_year = st.select_slider(
+                "Years",
+                options=years,
+                value=(max(years[0], years[-1] - 2), years[-1]),
+                key="invest_year_range",
+            )
+        else:
+            start_year = end_year = years[0]
+        shown = by_year[(by_year["Year"] >= start_year) & (by_year["Year"] <= end_year)]
+        fig = go.Figure(
+            [
+                go.Bar(x=shown["Year"], y=shown["Invested"], name="Invested in year"),
+                go.Scatter(
+                    x=shown["Year"], y=shown["Cumulative"], name="Cumulative", mode="lines+markers"
+                ),
+            ]
+        ).update_layout(
+            title="Invested per year (approx.)" if by_year.attrs.get("approximate") else None,
+            xaxis={"type": "category", "title": None},
+            yaxis={"title": "₹"},
+        )
+        st.plotly_chart(fig, use_container_width=True)
+        if by_year.attrs.get("approximate"):
+            st.caption(
+                "Approximation: no dated transactions were available, so yearly amounts are "
+                "projected from your active SIPs' start dates and instalment amounts. "
+                "Lump sums and stopped SIPs are not included."
+            )
 
 with holdings_tab:
     show_folios = st.toggle("Show per-folio detail", value=False)
@@ -287,6 +407,44 @@ with performance_tab:
         )
         st.dataframe(returns_df, hide_index=True, use_container_width=True)
         st.caption("'Scheme …' columns are the fund's published trailing returns from Kuvera.")
+
+    st.subheader(f"Projected growth ({PROJECTION_YEARS} years)")
+    g1, g2 = st.columns(2)
+    expected_return = g1.number_input(
+        "Expected annual return %", min_value=0.0, max_value=50.0, value=12.0, step=0.5
+    )
+    step_up = g2.number_input("Annual SIP step-up %", min_value=0.0, max_value=50.0, value=8.0)
+    projection = analytics.project_growth(
+        current_value,
+        sips.monthly_sip_amount,
+        PROJECTION_YEARS,
+        expected_return,
+        step_up,
+        current_invested=invested,
+    )
+    projection["Calendar year"] = portfolio.as_of.year + projection["Year"]
+    final = projection.iloc[-1]
+    m1, m2 = st.columns(2)
+    m1.metric(
+        f"Projected value ({int(final['Calendar year'])})",
+        inr(final["Projected value"]),
+        delta=f"{inr(final['Projected value'] - final['Invested'])} gain",
+    )
+    m2.metric("Total invested by then", inr(final["Invested"]))
+    st.plotly_chart(
+        px.line(
+            projection,
+            x="Calendar year",
+            y=["Projected value", "Invested"],
+            markers=True,
+            labels={"value": "₹", "variable": ""},
+        ),
+        use_container_width=True,
+    )
+    st.caption(
+        f"Starts from today's value with a monthly SIP of {inr(sips.monthly_sip_amount)}, "
+        "stepped up once a year. Illustrative only; returns are not guaranteed."
+    )
 
     if portfolio.source == "kuvera" and "kuvera_token" in st.session_state:
         st.subheader("Equity look-through")

@@ -14,6 +14,7 @@ from loguru import logger
 from src.config import Settings, get_settings
 from src.kuvera_client import KuveraClient
 from src.models import (
+    CashFlow,
     EquityExposure,
     Holding,
     Portfolio,
@@ -59,7 +60,7 @@ def _select_performance(
 
 
 class KuveraPortfolioProvider(PortfolioProvider):
-    """Loads holdings, portfolios and performance for the token's *current* Kuvera portfolio.
+    """Loads holdings, portfolios, performance and (best-effort) order history for a portfolio.
 
     The token is held only on this instance and is never logged.
     """
@@ -125,10 +126,11 @@ class KuveraPortfolioProvider(PortfolioProvider):
                     )
                 logger.info("Switched Kuvera portfolio")
 
-            raw_holdings, raw_portfolios, raw_performance = await asyncio.gather(
+            raw_holdings, raw_portfolios, raw_performance, raw_transactions = await asyncio.gather(
                 client.get_holdings(self._token),
                 client.get_portfolios(self._token),
                 client.get_portfolio_performance(self._token),
+                client.get_transactions(self._token),
             )
 
         if account is None and not raw_holdings and not raw_performance:
@@ -151,11 +153,17 @@ class KuveraPortfolioProvider(PortfolioProvider):
             performance=_select_performance(raw_performance, target_id),
             portfolio_id=target_id,
             portfolio_name=name,
+            cashflows=[
+                CashFlow(date=t["date"], amount=-t["amount"])
+                for t in raw_transactions
+                if t.get("type") == "purchase"
+            ],
         )
         logger.info(
-            "Loaded Kuvera portfolio: {} folios across {} funds",
+            "Loaded Kuvera portfolio: {} folios across {} funds, {} dated purchases",
             len(portfolio.holdings),
             len(portfolio.merged_holdings()),
+            len(portfolio.cashflows),
         )
         return portfolio
 

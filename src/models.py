@@ -206,7 +206,11 @@ class PortfolioSummary(_Model):
 
 
 class CashFlow(_Model):
-    """Dated cashflow (negative = investment). Only populated for the CSV path."""
+    """Dated cashflow (negative = investment).
+
+    Built from ``investment_date`` rows on the CSV path and from Kuvera order history
+    (purchases only, via ``KuveraClient.get_transactions``) when that endpoint responds.
+    """
 
     date: date
     amount: float

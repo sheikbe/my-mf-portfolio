@@ -161,3 +161,26 @@ EQUITY_STATS_RESPONSE = {
         ]
     }
 }
+
+TRANSACTIONS_RESPONSE = {
+    "status": "success",
+    "data": [
+        {
+            "transaction_date": "2024-02-05",
+            "amount": 5000,
+            "scheme_code": "INF879O01027",
+            "transaction_type": "SIP",
+        },
+        {
+            "order_date": "15-06-2023",
+            "allotted_amount": "10000.50",
+            "fund_code": "INF179K01VY8",
+            "order_type": "purchase",
+        },
+        {"date": "2025-01-10", "amount": 2000, "code": "INF179K01VY8", "type": "redemption"},
+        {"date": "2025-03-01", "amount": 100, "code": "INF879O01027", "type": "dividend"},
+        {"date": "2025-04-01", "amount": 700, "type": "buy", "status": "failed"},
+        {"date": "not-a-date", "amount": 700, "type": "buy"},
+        {"date": "2025-05-01", "type": "buy"},
+    ],
+}

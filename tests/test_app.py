@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,13 @@ def test_sample_data_renders_all_tabs(app: AppTest) -> None:
     assert metrics["Current value"] == "₹139,000"
     assert metrics["Invested"] == "₹118,000"
     assert metrics["XIRR"].endswith("%")
-    assert len(app.dataframe) >= 2
+    assert len(app.dataframe) >= 4  # SIPs, per-fund, holdings, per-fund returns
+    assert {"Investment by fund", "Investment by year"} <= {h.value for h in app.subheader}
+    assert any(h.value.startswith("Projected growth") for h in app.subheader)
+    assert metrics["Monthly SIP (approx.)"] == "₹7,000"
+    assert any(m.startswith("Projected value (") for m in metrics)
+    this_year = date.today().year
+    assert app.select_slider(key="invest_year_range").value == (this_year - 2, this_year)
     assert any("OPENAI_API_KEY" in i.value for i in app.info)
 
 
