@@ -244,21 +244,27 @@ with overview:
         sip_by_code: dict[str, float] = {}
         for line in sips.sips:
             sip_by_code[line.code] = sip_by_code.get(line.code, 0.0) + line.amount
-        weights = {s.label: s.percent for s in analytics.allocation_by_fund(holdings)}
+        fund_rows = analytics.fund_returns(holdings)
+        total_value = sum(r.current_value for r in fund_rows)
+        name_counts = pd.Series([r.scheme_name for r in fund_rows]).value_counts()
         fund_df = pd.DataFrame(
             [
                 {
-                    "Fund": r.scheme_name,
+                    "Fund": r.scheme_name
+                    if name_counts[r.scheme_name] == 1
+                    else f"{r.scheme_name} ({r.code})",
                     "Invested": round(r.invested_value, 2),
                     "Current": round(r.current_value, 2),
                     "Gain": round(r.gain, 2),
                     "Return %": None
                     if r.absolute_return_pct is None
                     else round(r.absolute_return_pct, 2),
-                    "Allocation %": round(weights.get(r.scheme_name, 0.0), 2),
+                    "Allocation %": round(r.current_value / total_value * 100, 2)
+                    if total_value
+                    else 0.0,
                     "SIP amount": sip_by_code.get(r.code),
                 }
-                for r in analytics.fund_returns(holdings)
+                for r in fund_rows
             ]
         )
         st.plotly_chart(
